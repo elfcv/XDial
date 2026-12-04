@@ -8,6 +8,7 @@ import json
 import os
 import plistlib
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -22,6 +23,7 @@ os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto",
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("publish_release", ROOT / "scripts/publish-release.py")
 PUBLISH = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PUBLISH)
@@ -85,7 +87,7 @@ class PublishReleaseTests(unittest.TestCase):
                 with (
                     patch.object(PUBLISH.sys, "argv", ["publish-release.py", "v1.2.3"]),
                     patch.object(PUBLISH.sys, "platform", "darwin"),
-                    patch.object(PUBLISH, "verify_remote_tag_on_main", return_value="commit"),
+                    patch.object(PUBLISH, "verify_remote_tag_on_main", return_value=PUBLISH.ReleaseSource("commit", False)),
                     patch.object(PUBLISH, "gh_json", return_value=pages),
                     patch.object(PUBLISH.subprocess, "run") as run,
                 ):
@@ -150,7 +152,7 @@ class PublishReleaseTests(unittest.TestCase):
             self.git(work, "push", "--quiet", "source", "main", "refs/tags/v1.2.3")
 
             self.assertEqual(
-                PUBLISH.verify_remote_tag_on_main("v1.2.3", str(source)),
+                PUBLISH.verify_remote_tag_on_main("v1.2.3", str(source)).commit,
                 main_commit,
             )
 
@@ -171,7 +173,7 @@ class PublishReleaseTests(unittest.TestCase):
             self.git(work, "tag", "-a", "v1.2.5", "-m", "v1.2.5")
             self.git(work, "push", "--quiet", "source", "refs/tags/v1.2.5")
             self.assertEqual(
-                PUBLISH.verify_remote_tag_on_main("v1.2.5", str(source)),
+                PUBLISH.verify_remote_tag_on_main("v1.2.5", str(source)).commit,
                 merged_commit,
             )
 
@@ -209,7 +211,7 @@ class PublishReleaseTests(unittest.TestCase):
         with (
             patch.object(PUBLISH.sys, "argv", ["publish-release.py", "v1.2.3"]),
             patch.object(PUBLISH.sys, "platform", "darwin"),
-            patch.object(PUBLISH, "verify_remote_tag_on_main", return_value="commit"),
+            patch.object(PUBLISH, "verify_remote_tag_on_main", return_value=PUBLISH.ReleaseSource("commit", False)),
             patch.object(PUBLISH, "gh_json", side_effect=gh_json) as gh_json_mock,
             patch.object(PUBLISH.subprocess, "run", side_effect=run),
             patch.object(PUBLISH, "verify_archive", return_value=("123", "digest")),
@@ -265,7 +267,7 @@ class PublishReleaseTests(unittest.TestCase):
                 with (
                     patch.object(PUBLISH.sys, "argv", ["publish-release.py", "v1.2.3"]),
                     patch.object(PUBLISH.sys, "platform", "darwin"),
-                    patch.object(PUBLISH, "verify_remote_tag_on_main", return_value="commit"),
+                    patch.object(PUBLISH, "verify_remote_tag_on_main", return_value=PUBLISH.ReleaseSource("commit", False)),
                     patch.object(
                         PUBLISH, "gh_json",
                         side_effect=[[[draft]], {"tag_name": "v1.2.2"}, published],
@@ -286,7 +288,7 @@ class PublishReleaseTests(unittest.TestCase):
         with (
             patch.object(PUBLISH.sys, "argv", ["publish-release.py", "v1.2.3"]),
             patch.object(PUBLISH.sys, "platform", "darwin"),
-            patch.object(PUBLISH, "verify_remote_tag_on_main", return_value="commit"),
+            patch.object(PUBLISH, "verify_remote_tag_on_main", return_value=PUBLISH.ReleaseSource("commit", False)),
             patch.object(
                 PUBLISH, "gh_json",
                 side_effect=[[[published]], {"tag_name": "v1.2.3"}],
@@ -396,7 +398,7 @@ class BetaChannelTests(unittest.TestCase):
             enter = stack.enter_context
             enter(patch.object(PUBLISH.sys, "argv", ["publish-release.py", *argv]))
             enter(patch.object(PUBLISH.sys, "platform", "darwin"))
-            run.remote = enter(patch.object(PUBLISH, "verify_remote_tag", return_value="commit"))
+            run.remote = enter(patch.object(PUBLISH, "verify_remote_tag", return_value=PUBLISH.ReleaseSource("commit", False)))
             enter(patch.object(PUBLISH, "gh_json", side_effect=responses))
             enter(patch.object(PUBLISH.subprocess, "run", side_effect=record))
             run.verify_archive = enter(
@@ -473,7 +475,7 @@ class BetaChannelTests(unittest.TestCase):
             self.git(work, "tag", "v1.3.0-beta.1")
             self.git(work, "tag", "v1.2.3-beta.9")
             push("xdial-beta", "refs/tags/v1.3.0-beta.1", "refs/tags/v1.2.3-beta.9")
-            self.assertEqual(PUBLISH.verify_remote_beta_tag("v1.3.0-beta.1", str(source)), beta_commit)
+            self.assertEqual(PUBLISH.verify_remote_beta_tag("v1.3.0-beta.1", str(source)).commit, beta_commit)
             with self.assertRaisesRegex(ValueError, "newer than the latest stable tag v1.2.3"):
                 PUBLISH.verify_remote_beta_tag("v1.2.3-beta.9", str(source))
             with self.assertRaisesRegex(ValueError, "canonical"):
@@ -496,7 +498,7 @@ class BetaChannelTests(unittest.TestCase):
             self.git(work, "tag", "v1.3.0-beta.3")
             push("xdial-beta", "refs/tags/v1.3.0-beta.3")
             self.assertEqual(
-                PUBLISH.verify_remote_beta_tag("v1.3.0-beta.3", str(source)), merged_commit)
+                PUBLISH.verify_remote_beta_tag("v1.3.0-beta.3", str(source)).commit, merged_commit)
 
             # A tag on a feature branch merged into xdial-beta is off its first parent.
             self.git(work, "switch", "--quiet", "-c", "feature/experiment")
@@ -543,7 +545,7 @@ class BetaChannelTests(unittest.TestCase):
             beta_commit = commit("experiment.txt", "more\n")
             self.git(work, "tag", "v1.3.0-beta.1")
             push("xdial-beta", "refs/tags/v1.3.0-beta.1")
-            self.assertEqual(PUBLISH.verify_remote_beta_tag("v1.3.0-beta.1", str(source)), beta_commit)
+            self.assertEqual(PUBLISH.verify_remote_beta_tag("v1.3.0-beta.1", str(source)).commit, beta_commit)
 
             # A dependency patch changed on xdial-beta alone.
             commit("patches/tailscale/0001-fixture.patch", "beta\n")
@@ -819,6 +821,58 @@ class BetaChannelTests(unittest.TestCase):
         for payload in bad:
             with self.subTest(payload=payload), self.assertRaises(RuntimeError):
                 self.served(payload, *arguments)
+
+    def test_windows_preview_rechecked_before_promotion(self):
+        for tag, channel in [("v1.4.0", "stable"), ("v1.4.0-beta.1", "beta")]:
+            with self.subTest(channel=channel):
+                win = PUBLISH.windows_preview.asset_name(tag)
+                draft = release_fixture(tag, prerelease=channel == "beta")
+                for filename in (win, win + ".sha256"):
+                    asset = draft["assets"][0].copy()
+                    asset.update(name=filename, browser_download_url=asset["browser_download_url"].rsplit("/", 1)[0] + "/" + filename)
+                    draft["assets"].append(asset)
+                PUBLISH.validate_release(draft, tag, channel, windows=True)
+                for missing in (win, win + ".sha256"):
+                    incomplete = {**draft, "assets": [a for a in draft["assets"] if a["name"] != missing]}
+                    with self.assertRaisesRegex(ValueError, "release asset"):
+                        PUBLISH.validate_release(incomplete, tag, channel, windows=True)
+                with (self.publication(["--channel", channel, tag], [[[draft]], {"tag_name": "v1.3.0"}], None) as run,
+                      patch.object(PUBLISH.windows_preview, "verify", side_effect=ValueError("wrong checksum")) as verify):
+                    run.remote.return_value = PUBLISH.ReleaseSource("a" * 40, True)
+                    with self.assertRaisesRegex(ValueError, "wrong checksum"):
+                        PUBLISH.main()
+                    downloads = [e for e in run.events if e[:3] == ("gh", "release", "download")]
+                    self.assertEqual(len(downloads), 1)
+                    self.assertIn(win, downloads[0])
+                    self.assertIn(win + ".sha256", downloads[0])
+                    self.assertEqual(verify.call_args.args[1:], (tag, "a" * 40))
+                    self.assertFalse(self.edits(run))
+                    run.dispatch.assert_not_called()
+
+    def test_windows_contract_follows_tagged_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.git(repo, "init", "-q", "-b", "main")
+            self.git(repo, "config", "user.email", "test@example.invalid")
+            self.git(repo, "config", "user.name", "Test")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "old release")
+            old = self.git(repo, "rev-parse", "HEAD")
+            marker = repo / PUBLISH.windows_preview.MARKER
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            self.git(repo, "add", ".")
+            self.git(repo, "commit", "-q", "-m", "automation")
+            pre_desktop = self.git(repo, "rev-parse", "HEAD")
+            desktop = repo / PUBLISH.windows_preview.DESKTOP
+            desktop.parent.mkdir(parents=True)
+            desktop.touch()
+            self.git(repo, "add", ".")
+            self.git(repo, "commit", "-q", "-m", "desktop")
+            first = self.git(repo, "rev-parse", "HEAD")
+            self.git(repo, "rm", "-q", PUBLISH.windows_preview.DESKTOP)
+            self.git(repo, "commit", "-q", "-m", "accidental deletion")
+            for revision, expected in [(old, False), (pre_desktop, False), (first, True), ("HEAD", True)]:
+                self.assertEqual(PUBLISH.windows_preview.expected_at(repo, revision), expected)
 
     def test_beta_publication_stays_a_prerelease_and_writes_the_beta_feed(self):
         state = PUBLISH.FeedState(

@@ -94,6 +94,14 @@ provisioning profiles 与 Developer ID 签名，经公证、staple 和归档校�
 `NOTARY_KEY` / `NOTARY_KEY_ID` / `NOTARY_ISSUER`。`make release-app` 只生成待公证 App；
 tag workflow 将完整归档上传为 draft Release。
 
+正式版和 beta 的 GitHub Release 也分发 Windows x64 桌面预览。包含 Windows 桌面源码的
+标签会在只读 Windows runner 上构建 `XDial-Windows-x64-Preview-<tag>.zip` 和
+`.zip.sha256`，再从该 ZIP 实际开窗、读取本次服务的未连接状态并关窗。验收失败不会创建
+发布草稿。校验通过的 Windows 原包与 macOS 归档进入同一草稿，随原有 `make publish`
+流程一起公开；发布前再次核对 SHA-256 和三个程序内嵌的源码提交。没有 Windows 桌面的
+历史标签仍沿用原合约。Windows 目前是未签名的便携预览，没有 WFP 驱动，不能连接 VPN；
+用户在 GitHub Releases 下载，macOS 更新清单不指向 Windows 安装包。
+
 tag workflow 只在 `release` environment 里拿到签名与公证凭据：它只接受 `v*` 标签，
 每次运行前需要维护者在 Actions 页面批准。凭据是 XD Entertainment 的 Developer ID
 Application `.p12` 及其密码、`XDial Developer ID App Host 2026` 与

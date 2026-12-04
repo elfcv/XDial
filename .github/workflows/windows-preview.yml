@@ -1,0 +1,81 @@
+name: Windows desktop preview
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    outputs:
+      available:
+        value: ${{ jobs.build.outputs.available }}
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
+  pull_request:
+    paths:
+      - '.github/workflows/windows-preview.yml'
+      - '.github/workflows/release.yml'
+      - 'cmd/xdial-desktop/**'
+      - 'cmd/xdial-service/**'
+      - 'cmd/xdial-preview/**'
+      - 'core/windowsdesktop/**'
+      - 'core/windowsservice/**'
+      - 'core/controlpipe/**'
+      - 'packaging/windows-preview/**'
+      - 'scripts/*windows*preview*'
+      - 'scripts/publish-release.py'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      available: ${{ steps.source.outputs.available }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      # A PR exercises the same packaging path without creating a release.
+      PREVIEW_TAG: ${{ inputs.tag || 'v0.0.0-beta.1' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine whether this revision ships the desktop
+        id: source
+        shell: bash
+        run: |
+          set -eu
+          available=$(python scripts/windows_preview.py expected)
+          echo "available=$available" >> "$GITHUB_OUTPUT"
+          if [[ "$available" == false ]]; then
+            echo "Windows desktop source has not landed in this revision; no preview ZIP." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-go@v7
+        if: steps.source.outputs.available == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Build and verify the x64 archive
+        if: steps.source.outputs.available == 'true'
+        shell: bash
+        run: |
+          set -eu
+          bash scripts/prepare-patched-go-mod.sh
+          python scripts/windows_preview.py build build/windows-preview "$PREVIEW_TAG"
+      - name: Open and close the shipped desktop and check its service
+        if: steps.source.outputs.available == 'true'
+        shell: pwsh
+        run: ./scripts/test-windows-preview.ps1 -Archive "build/windows-preview/XDial-Windows-x64-Preview-$env:PREVIEW_TAG.zip"
+      - uses: actions/upload-artifact@v7.0.2
+        id: upload
+        if: steps.source.outputs.available == 'true'
+        with:
+          name: windows-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/windows-preview/*.zip
+            build/windows-preview/*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

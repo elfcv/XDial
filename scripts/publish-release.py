@@ -28,6 +28,14 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
+import windows_preview
+
+
+class ReleaseSource(NamedTuple):
+    commit: str
+    windows_preview: bool
+
+
 SOURCE_REPOSITORY = "xindong/XDial"
 SOURCE_GIT_URL = f"https://github.com/{SOURCE_REPOSITORY}.git"
 PAGES_REPOSITORY = "xindong/xdial-updates"
@@ -131,7 +139,7 @@ def latest_remote_stable_tag(source_url: str = SOURCE_GIT_URL) -> str:
     return max(stable, key=tag_key)
 
 
-def verify_remote_tag(tag: str, channel: str = STABLE, source_url: str = SOURCE_GIT_URL) -> str:
+def verify_remote_tag(tag: str, channel: str = STABLE, source_url: str = SOURCE_GIT_URL) -> ReleaseSource:
     """Return the remote tag's peeled commit after proving its branch ownership.
 
     The tag must be on the first-parent history of main (stable) or xdial-beta
@@ -215,15 +223,15 @@ def verify_remote_tag(tag: str, channel: str = STABLE, source_url: str = SOURCE_
                     f"beta tag {tag} must keep the formats it shares with {SOURCE_REPOSITORY} main:\n"
                     f"{shared.stderr.strip()}"
                 )
-        return tagged_commit
+        return ReleaseSource(tagged_commit, windows_preview.expected_at(repository, tagged_commit))
 
 
-def verify_remote_tag_on_main(tag: str, source_url: str = SOURCE_GIT_URL) -> str:
+def verify_remote_tag_on_main(tag: str, source_url: str = SOURCE_GIT_URL) -> ReleaseSource:
     """Return the remote tag's peeled commit after proving main first-parent ownership."""
     return verify_remote_tag(tag, STABLE, source_url)
 
 
-def verify_remote_beta_tag(tag: str, source_url: str = SOURCE_GIT_URL) -> str:
+def verify_remote_beta_tag(tag: str, source_url: str = SOURCE_GIT_URL) -> ReleaseSource:
     """Return the remote beta tag's peeled commit after proving xdial-beta ownership."""
     return verify_remote_tag(tag, BETA, source_url)
 
@@ -250,7 +258,7 @@ def find_source_release(tag: str, releases: list[dict] | None = None) -> dict:
     return matches[0]
 
 
-def validate_release(release: dict, tag: str, channel: str = STABLE) -> tuple[str, str]:
+def validate_release(release: dict, tag: str, channel: str = STABLE, *, windows: bool = False) -> tuple[str, str]:
     tag_key(tag, channel)
     if release.get("tag_name") != tag or release.get("prerelease") is not (channel == BETA):
         raise ValueError(
@@ -275,7 +283,13 @@ def validate_release(release: dict, tag: str, channel: str = STABLE) -> tuple[st
         if release.get("html_url") != expected_html_url:
             raise ValueError("published release URL is unexpected")
         download_name = tag
-    for name in (archive, checksum):
+    required = [archive, checksum]
+    win = windows_preview.asset_name(tag)
+    if windows:
+        required.extend((win, win + ".sha256"))
+    elif any(a.get("name", "").startswith("XDial-Windows-") for a in release.get("assets", [])):
+        raise ValueError("unexpected Windows asset on a release without Windows source")
+    for name in required:
         assets = [asset for asset in release.get("assets", []) if asset.get("name") == name]
         expected = f"https://github.com/{SOURCE_REPOSITORY}/releases/download/{download_name}/{name}"
         if len(assets) != 1 or assets[0].get("browser_download_url") != expected:
@@ -733,12 +747,12 @@ def main() -> None:
         parser.error("--beta-followup only applies to stable releases")
 
     if args.channel == STABLE:
-        verify_remote_tag_on_main(args.tag)
+        source = verify_remote_tag_on_main(args.tag)
     else:
-        verify_remote_beta_tag(args.tag)
+        source = verify_remote_beta_tag(args.tag)
     releases = list_source_releases()
     release = find_source_release(args.tag, releases)
-    archive, checksum = validate_release(release, args.tag, args.channel)
+    archive, checksum = validate_release(release, args.tag, args.channel, windows=source.windows_preview)
     latest_tag = latest_stable_release_tag(releases)
     if args.channel == BETA and latest_tag is None:
         raise ValueError(f"{SOURCE_REPOSITORY} has no published stable release; publish one before a beta")
@@ -747,11 +761,17 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="xdial-publish-") as directory_name:
         directory = Path(directory_name)
         print("Downloading and verifying the exact release assets before publication…", flush=True)
+        windows_args = []
+        if source.windows_preview:
+            win = windows_preview.asset_name(args.tag)
+            windows_args = ["--pattern", win, "--pattern", win + ".sha256"]
         subprocess.run(
             ["gh", "release", "download", args.tag, "--repo", SOURCE_REPOSITORY,
-             "--pattern", archive, "--pattern", checksum, "--dir", str(directory)],
+             "--pattern", archive, "--pattern", checksum, *windows_args, "--dir", str(directory)],
             check=True,
         )
+        if source.windows_preview:
+            windows_preview.verify(directory, args.tag, source.commit)
         build, digest = verify_archive(directory, archive, args.tag, args.channel)
         print("Checking the build and tag against every published release…", flush=True)
         feed_state = load_feed_state()
@@ -787,7 +807,7 @@ def main() -> None:
             )
             if published.get("id") != release["id"] or published.get("draft") is not False:
                 raise ValueError("the exact source release was not published")
-            validate_release(published, args.tag, args.channel)
+            validate_release(published, args.tag, args.channel, windows=source.windows_preview)
             release = published
         if args.channel == BETA:
             current_latest = gh_json("api", f"repos/{SOURCE_REPOSITORY}/releases/latest").get("tag_name")
