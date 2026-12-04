@@ -24,11 +24,10 @@ SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def expected_at(repository: Path, ref: str) -> bool:
-    # Historical tags without packaging keep their original contract. Once the
-    # desktop has landed, even an accidental deletion must fail the build.
+    # Historical tags without the desktop keep their original contract. Once
+    # it lands, later deletions must fail the build instead of silently
+    # dropping Windows from releases.
     git = ["git", "-C", str(repository)]
-    if not subprocess.check_output([*git, "ls-tree", "--name-only", ref, "--", MARKER]).strip():
-        return False
     return bool(subprocess.check_output([*git, "log", "-1", "--format=%H", ref, "--", DESKTOP]).strip())
 
 

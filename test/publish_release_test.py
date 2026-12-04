@@ -869,9 +869,13 @@ class BetaChannelTests(unittest.TestCase):
             self.git(repo, "add", ".")
             self.git(repo, "commit", "-q", "-m", "desktop")
             first = self.git(repo, "rev-parse", "HEAD")
+            self.git(repo, "rm", "-q", PUBLISH.windows_preview.MARKER)
+            self.git(repo, "commit", "-q", "-m", "missing packaging marker")
+            marker_deleted = self.git(repo, "rev-parse", "HEAD")
             self.git(repo, "rm", "-q", PUBLISH.windows_preview.DESKTOP)
             self.git(repo, "commit", "-q", "-m", "accidental deletion")
-            for revision, expected in [(old, False), (pre_desktop, False), (first, True), ("HEAD", True)]:
+            for revision, expected in [(old, False), (pre_desktop, False), (first, True),
+                                       (marker_deleted, True), ("HEAD", True)]:
                 self.assertEqual(PUBLISH.windows_preview.expected_at(repo, revision), expected)
 
     def test_beta_publication_stays_a_prerelease_and_writes_the_beta_feed(self):
